@@ -12,7 +12,9 @@ jobs:
       - name: Byte-compile
         run: python -m compileall -q nbastats app tests
       - name: Check front-end JavaScript
-        run: node --check app/static/app.js
+        run: node --check app/static/app.js && node --check app/static/formlab.js
+      - name: Form lab maths (synthetic clip)
+        run: node tests/formlab.test.js
       - name: Tests (API tests skip without a database)
         run: python -m unittest discover -s tests -v
       - name: Docker image builds (with a placeholder database, so CI spends no LFS bandwidth)
