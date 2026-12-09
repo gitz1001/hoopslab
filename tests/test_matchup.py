@@ -20,8 +20,7 @@ TEAM = {"elo_end": 1505.0, "srs": 0.0, "off_rating": 114.0, "def_rating": 114.0,
 class GamePredictor(unittest.TestCase):
     def test_even_teams_only_home_court(self):
         r = m.predict_game(TEAM, TEAM, hca=2.5, lg_ortg=114.0)
-        home_edge = (m.ELO_HOME / m.ELO_PER_POINT + 2.5) / 2
-        self.assertAlmostEqual(r["spread"], home_edge)
+        self.assertAlmostEqual(r["spread"], 2.5)   # home court is the measured edge, nothing else
         self.assertGreater(r["p_home"], 0.5)
         self.assertAlmostEqual(r["home_pts"] - r["away_pts"], r["spread"])
         self.assertAlmostEqual(r["total"], 99.0 * 228 / 100)
@@ -46,6 +45,24 @@ class GamePredictor(unittest.TestCase):
         cost = (6.0 + 2.0) * 36 / 48 * 99 / 100
         self.assertAlmostEqual(base["spread"] - hurt["spread"], cost)
         self.assertEqual(m.missing_cost([{"impact": None, "min_pg": 30}]), 0)
+        # a player who played half the team's games is only half baked into its ratings
+        half = m.missing_cost([{**star, "gp": 41, "team_gp": 82}], 99)
+        self.assertAlmostEqual(half, cost / 2)
+
+    def test_rest_split_by_home_and_road(self):
+        # back-to-backs are mostly road games: raw they look -2.5, within venue only -1.5
+        rows = [{"r": 0, "home": 1, "margin": 1.5, "n": 300}, {"r": 0, "home": 0, "margin": -3.5, "n": 700},
+                {"r": 1, "home": 1, "margin": 3.0, "n": 500}, {"r": 1, "home": 0, "margin": -2.0, "n": 500}]
+        fx = m.rest_effects(rows)
+        self.assertAlmostEqual(fx[1], 0.0)
+        self.assertAlmostEqual(fx[0], -1.5)
+
+    def test_game_sd_widens_probability(self):
+        good = {**TEAM, "srs": 8.0, "elo_end": 1700.0}
+        a = m.predict_game(good, TEAM, 2.0, 114.0)
+        b = m.predict_game(good, TEAM, 2.0, 114.0, sd=14.0)
+        self.assertAlmostEqual(a["spread"], b["spread"])
+        self.assertLess(b["p_home"], a["p_home"])
 
 
 def player(pid, o, d, **kw):
@@ -65,6 +82,17 @@ class LineupBuilder(unittest.TestCase):
         self.assertIn("5 volume 3-point", texts)
         five[0].update(blk_p100=3.0, ast_pct=0.3)
         self.assertNotIn("Rim protection", " ".join(f["text"] for f in m.rate_lineup(five)["flags"]))
+
+    def test_balanced_penalty_can_change_the_pick(self):
+        # player 5 is the best on paper but would push combined usage way past 100%
+        pool = [player(0, 1.0, 0.0, blk_p100=3.0, ast_pct=0.3)] + [player(i, 1.0, 0.0) for i in range(1, 5)]
+        pool += [player(5, 1.5, 0.0, usg_pct=0.6)]
+        self.assertIn(5, m.best_lineups(pool, "net", top=1)[0]["players"])
+        self.assertNotIn(5, m.best_lineups(pool, "balanced", top=1)[0]["players"])
+
+    def test_calibrate(self):
+        self.assertAlmostEqual(m.calibrate(20.0, {"slope": 0.5, "intercept": 4.0}), 10.0)
+        self.assertIsNone(m.calibrate(20.0, {"n": 3}))
 
     def test_optimizer(self):
         pool = [player(i, i * 0.5, -i * 0.2) for i in range(8)]
@@ -87,6 +115,8 @@ class LineupBuilder(unittest.TestCase):
         self.assertEqual(r["n"], 40)
         self.assertAlmostEqual(r["r"], 1.0)
         self.assertAlmostEqual(r["slope"], 1.0)
+        self.assertAlmostEqual(r["intercept"], 0.0)
+        self.assertAlmostEqual(r["rmse_cal"], 0.0)
         self.assertEqual(m.prev_season("2000-01"), "1999-00")
 
 
@@ -185,6 +215,7 @@ class Endpoints(unittest.TestCase):
         self.assertIsNotNone(d["rating"])
         self.assertEqual(sorted(d["best"][0]["players"]), [100, 101, 102, 103, 104])
         self.assertEqual(len(d["best"]), 5)
+        self.assertIn("calibrated", d["best"][0])
 
     def test_backtest_endpoint(self):
         code, d = self.r["backtest"]
