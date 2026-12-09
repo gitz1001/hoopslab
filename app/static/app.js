@@ -1068,7 +1068,7 @@ async function aPredict(nav, params) {
   const out = new Set((params.get("out") || "").split(",").filter(Boolean).map(Number));
   const opts = sel => teams.map(x => `<option value="${x.team_id}" ${x.team_id == sel ? "selected" : ""}>${esc(x.team_name)}</option>`).join("");
   const restOpts = sel => [["0", "Back-to-back"], ["1", "1 day"], ["2", "2 days"], ["3", "3+ days"]].map(([v, l]) => `<option value="${v}" ${v == sel ? "selected" : ""}>${l}</option>`).join("");
-  setView(`${nav}<h1>Game predictor</h1><p class="sub">Blends Elo and SRS into one point spread, then adjusts for rest (measured from every stored game) and for players you rule out (their impact over a replacement-level fill-in, times their minutes). Win probability assumes game margins vary around the spread with an SD of 12.5 points.</p>
+  setView(`${nav}<h1>Game predictor</h1><p class="sub">Blends Elo and SRS into one strength gap, adds this season's measured home court, then adjusts for rest (measured from every stored game, home and road kept apart) and for players you rule out (their impact over a replacement-level fill-in, times their minutes, times the share of games they played). Win probability assumes game margins vary around the spread with the SD measured over the last three seasons (at least 12.5 points).</p>
     <div class="toolbar"><label>Home <select id="ph">${opts(home)}</select></label><label>Rest <select id="phr">${restOpts(hr)}</select></label>
       <label>Away <select id="pa">${opts(away)}</select></label><label>Rest <select id="par">${restOpts(ar)}</select></label></div>
     <div id="pr"></div>`);
@@ -1093,7 +1093,7 @@ async function aPredict(nav, params) {
     <div class="tiles">${tile(`${esc(H.team_abbr)} win probability`, pct(b.p_home), `${esc(A.team_abbr)} ${pct(1 - b.p_home)}`)}
       ${tile("Spread", `${esc(fav)} −${Math.abs(b.spread).toFixed(1)}`, `Elo alone ${b.models.elo_spread.toFixed(1)} · SRS alone ${b.models.srs_spread.toFixed(1)} (home view)`)}
       ${tile("Predicted score", `${esc(H.team_abbr)} ${Math.round(b.home_pts)} – ${Math.round(b.away_pts)} ${esc(A.team_abbr)}`, `total ${b.total.toFixed(0)} at ${b.pace.toFixed(1)} possessions`)}
-      ${tile(`${esc(H.team_abbr)} wins series`, pct(b.series), "best of 7, home court to " + esc(H.team_abbr))}</div>
+      ${tile(`${esc(H.team_abbr)} wins series`, pct(b.series), `best of 7, home court to ${esc(H.team_abbr)} · game SD ${b.sd.toFixed(1)}`)}</div>
     <div class="grid g2 section"><div class="card"><h3>Why: what moves the spread (points toward ${esc(H.team_abbr)})</h3><div class="chart-box short"><canvas id="c-pf"></canvas></div>
       <p class="note">Negative bars favor ${esc(A.team_abbr)}. Ratings are end-of-${esc(S.season)}, so for a past season this is hindsight, not a pregame forecast. The pregame Elo calibration is on the Power ratings page.</p></div>
       <div class="card"><h3>Who's out?</h3><p class="muted small">Tick players to rule them out.</p>
@@ -1113,8 +1113,8 @@ async function aBuilder(nav, params) {
   const team = params.get("team") || [...t.rows].sort((a, b) => (b.net_rating || 0) - (a.net_rating || 0))[0]?.team_id;
   const obj = params.get("objective") || "net";
   const picked = (params.get("players") || "").split(",").filter(Boolean).map(Number);
-  const objs = { net: "Best overall", offense: "Best offense", defense: "Best defense", balanced: "Best fit (penalize warnings)" };
-  setView(`${nav}<h1>Lineup builder</h1><p class="sub">Pick any five from a roster and get a predicted net rating: the sum of each player's offensive and defensive impact (points per 100 possessions vs league average). Fit warnings are rules of thumb shown next to the number, not part of it. The optimizer checks every five-man group from the top 13 players by minutes.</p>
+  const objs = { net: "Best overall", offense: "Best offense", defense: "Best defense", balanced: "Best fit (−2 per warning)" };
+  setView(`${nav}<h1>Lineup builder</h1><p class="sub">Pick any five from a roster and get a predicted net rating: the sum of each player's offensive and defensive impact (points per 100 possessions vs league average). Out of sample, real results spread about half as much as that raw sum, so the realistic net shrinks it by the backtest slope below. Fit warnings are rules of thumb shown next to the number, not part of it. The optimizer checks every five-man group from the top 13 players by minutes.</p>
     <div class="toolbar"><label>Team <select id="bt">${teams.map(x => `<option value="${x.team_id}" ${x.team_id == team ? "selected" : ""}>${esc(x.team_name)}</option>`).join("")}</select></label>
       <label>Optimize for <select id="bo">${Object.entries(objs).map(([k, v]) => `<option value="${k}" ${k == obj ? "selected" : ""}>${v}</option>`).join("")}</select></label></div>
     <div id="bb"></div>`);
@@ -1128,12 +1128,14 @@ async function aBuilder(nav, params) {
   const flags = fl => fl.length ? fl.map(f => `<div class="small ${f.level === "good" ? "up" : "down"}">${f.level === "good" ? "✓" : "!"} ${esc(f.text)}</div>`).join("") : `<div class="small up">✓ No fit warnings</div>`;
   const actual = a => a ? `Actually played ${Math.round(a.min)} min together, net ${signed(a.net_rating)}` : "Never played 50+ minutes together this season";
   const ratingCard = (title, r, ids) => `<div class="card"><h3>${title}</h3><p>${ids.map(i => esc(name[i])).join(" · ")}</p>
-    <div class="tiles">${[["Predicted net", r.net], ["Offense", r.o], ["Defense", r.d]].map(([k, v]) => `<div class="tile"><div class="k">${k}</div><div class="v">${signed(v)}</div></div>`).join("")}</div>
+    <div class="tiles">${(r.calibrated == null ? [["Predicted net", r.net]] : [["Realistic net", r.calibrated], ["Raw sum", r.net]]).concat([["Offense (raw)", r.o], ["Defense (raw)", r.d]]).map(([k, v]) => `<div class="tile"><div class="k">${k}</div><div class="v">${signed(v)}</div></div>`).join("")}</div>
     ${flags(r.flags)}<p class="note">${actual(r.actual)}</p>
     ${ids !== picked ? `<button data-use="${ids.join(",")}">Load into builder</button>` : ""}</div>`;
   const tr = bt.r == null ? "" : `<div class="card section"><h3>How much should you trust this?</h3>
-    <p>Tested out of sample: predict every lineup with 200+ minutes from its players' <b>previous-season</b> impact, then compare with what it actually did (${bt.n.toLocaleString()} lineups). Correlation <b>${bt.r.toFixed(2)}</b>; typical error ${bt.rmse.toFixed(1)} points per 100 vs ${bt.rmse_zero.toFixed(1)} for guessing "average" every time. Slope ${bt.slope.toFixed(2)}: ${bt.slope < 1 ? "real results spread less than predictions, so treat big numbers with caution" : "predictions are, if anything, too cautious"}.
-    Lineup results themselves are noisy: even 200 minutes is only ~400 possessions.</p><div class="chart-box short"><canvas id="c-bt"></canvas></div></div>`;
+    <p>Tested out of sample: predict every lineup with 200+ minutes from its players' <b>previous-season</b> impact, then compare with what it actually did (${bt.n.toLocaleString()} lineups). Correlation <b>${bt.r.toFixed(2)}</b>. Slope ${bt.slope.toFixed(2)}: ${bt.slope < 1 ? "real results spread less than the raw sums, which is why the realistic net shrinks them" : "predictions are, if anything, too cautious"}.
+    Typical error: raw sum ${bt.rmse.toFixed(1)} points per 100${bt.rmse_cal != null ? `, fitted line ${bt.rmse_cal.toFixed(1)}` : ""}${bt.rmse_mean != null ? `, vs ${bt.rmse_mean.toFixed(1)} for guessing the average tested lineup (${signed(bt.mean_actual)}) every time` : ""}.
+    Lineups that get 200+ minutes are ones coaches trust, so they average well above zero; the fair test is beating that average, not beating zero.
+    Lineup results themselves are noisy: even 200 minutes is only ~400 possessions, worth roughly ±6 points per 100 of pure luck.</p><div class="chart-box short"><canvas id="c-bt"></canvas></div></div>`;
   box.innerHTML = `<div class="grid g2"><div class="card"><h3>Your five (${picked.length}/5)</h3>
       ${d.pool.map(p => `<label style="display:flex;gap:8px;align-items:center;padding:3px 0"><input type="checkbox" data-pid="${p.player_id}" ${picked.includes(p.player_id) ? "checked" : ""}>
         <span style="flex:1">${esc(p.player_name)}</span><span class="muted small">${fmt(p.min_pg, "1")} mpg · O ${signed(p.o_impact)} D ${signed(p.d_impact)}</span></label>`).join("")}</div>

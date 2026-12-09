@@ -624,20 +624,52 @@ def a_predict():
                   FROM player_season_full WHERE season=? AND team_id IN (?, ?) AND gp > 0
                   ORDER BY min DESC""", (season, home, away))
     r_rows = roster.to_dict("records")
+    team_gp = {int(i): (t.loc[i, "w"] or 0) + (t.loc[i, "l"] or 0) for i in t.index}
+    for p in r_rows:
+        p["team_gp"] = team_gp.get(int(p["team_id"])) or None
     rest = None
     if "home_rest" in request.args and "away_rest" in request.args:
         rest = (int(request.args["home_rest"]), int(request.args["away_rest"]))
-    fx = matchup.rest_effects(cached("situational", _situational)["rest"]) \
-        if _has("team_rest") else {}
+    fx = matchup.rest_effects(cached("rest_effects", _rest_rows)) if _has("team_rest") else {}
+    sd = _game_sd(season)
     H, A = t.loc[home].to_dict(), t.loc[away].to_dict()
     pred = matchup.predict_game(
         H, A, hca, lg, rest, fx,
         [p for p in r_rows if p["team_id"] == home and p["player_id"] in out],
-        [p for p in r_rows if p["team_id"] == away and p["player_id"] in out])
-    p_road = NormalDist(0, matchup.GAME_SD).cdf(pred["spread"] - 2 * pred["factors"][1]["points"])
+        [p for p in r_rows if p["team_id"] == away and p["player_id"] in out], sd=sd)
+    p_road = NormalDist(0, sd).cdf(pred["spread"] - 2 * pred["factors"][1]["points"])
     pred["series"] = _series_prob(pred["p_home"], p_road)
     return ok({"home": H, "away": A, "hca": hca, "rest_effects": fx, "out": sorted(out),
                "roster": r_rows, "blend": pred})
+
+
+def _rest_rows():
+    """Average margin by days of rest (3 = 3+), split by home and road (see matchup.rest_effects)."""
+    return q("""SELECT CASE WHEN rest >= 3 THEN 3 ELSE rest END r, home, count(*) n,
+                       avg(plus_minus) margin
+                FROM team_rest WHERE rest IS NOT NULL GROUP BY r, home""").to_dict("records")
+
+
+@lru_cache(maxsize=64)
+def _game_sd(season):
+    """SD of regular-season margins around an SRS + home-court line, over this season and the two
+    before it. That line uses end-of-season ratings, so this is a floor on the real forecast
+    error; it is held at 12.5 or more. Falls back to 12.5 without stored games."""
+    from nbastats import matchup
+    if not (_has("game_elo") and _has("team_srs")):
+        return matchup.GAME_SD
+    y = int(season[:4])
+    seasons = [f"{s}-{str(s + 1)[2:]}" for s in range(y - 2, y + 1)]
+    marks = ",".join("?" * len(seasons))
+    d = q(f"""SELECT g.home_pts - g.away_pts - (h.srs - a.srs + x.hca) res
+              FROM game_elo g
+              JOIN team_srs h ON h.season = g.season AND h.team_id = g.home_id
+              JOIN team_srs a ON a.season = g.season AND a.team_id = g.away_id
+              JOIN (SELECT season, avg(hca) hca FROM team_srs GROUP BY season) x ON x.season = g.season
+              WHERE g.season_type = 'Regular Season' AND g.season IN ({marks})""", seasons)
+    if len(d) < 500:
+        return matchup.GAME_SD
+    return max(matchup.GAME_SD, float(d.res.std()))
 
 
 @app.get("/api/analysis/situational")
@@ -729,6 +761,9 @@ def a_lineup_builder():
     chosen = [p for p in pool if p["player_id"] in picked]
     rating = matchup.rate_lineup(chosen) if len(chosen) == 5 else None
     best = matchup.best_lineups(pool, objective, top=5) if len(pool) >= 5 else []
+    bt = cached("lineup_backtest", _lineup_backtest)
+    for r in best + ([rating] if rating else []):
+        r["calibrated"] = matchup.calibrate(r["net"], bt)
     actual = {}
     if _has("lineups") and best + ([{"players": picked}] if rating else []):
         lu = q("""SELECT group_id, min, net_rating FROM lineups WHERE season=? AND team_id=?""",
@@ -740,7 +775,7 @@ def a_lineup_builder():
     if rating:
         rating["actual"] = actual.get(frozenset(picked))
     return ok({"season": season, "pool": pool, "picked": picked, "rating": rating,
-               "best": best, "objective": objective})
+               "best": best, "objective": objective, "shrink": bt.get("slope")})
 
 
 def _lineup_backtest():
