@@ -49,6 +49,7 @@ def all_player_seasons() -> pd.DataFrame:
 def clear_cache():
     all_player_seasons.cache_clear()
     clusters.cache_clear()
+    shooter_frame.cache_clear()
 
 
 def _zscore_within_season(df: pd.DataFrame, cols) -> pd.DataFrame:
@@ -148,6 +149,94 @@ def similar_all(n: int = 10, min_minutes: int = 800) -> dict:
                     break
             result[(int(pid[me]), df.at[me, "season"])] = picks
     return result
+
+
+# ------------------------------------------------------------------ shooter twin
+
+# Shooting-only profile: touch (FT%, 3P%, mid-range FG%), shot diet (zone shares, 3PA rate) and
+# shot-making vs expected. FT% is the cleanest public proxy for pure shooting mechanics.
+SHOOTING = ["ft_pct", "fg3_pct", "fg3a_rate", "ra_share", "mid_share", "c3_share",
+            "atb3_share", "mid_fg_pct", "shot_making"]
+# features a user can type in for their own profile (shot_making needs NBA tracking data)
+SHOOTING_INPUT = [c for c in SHOOTING if c != "shot_making"]
+SHOOTER_COLS = ["player_id", "player_name", "season", "team_abbreviation", "age", "min", "fga",
+                "fg3a", "fta", "pts_pg", "ts_pct", "efg_pct"]
+
+
+@lru_cache(maxsize=1)
+def shooter_frame(min_minutes: int = 500, min_fga: int = 200) -> pd.DataFrame:
+    """Qualified shooter-seasons with only the columns the comparator needs (cheap on memory,
+    unlike the full player_season_full table). Shot zones exist from 1996-97 on."""
+    con = _con()
+    try:
+        have = {r[1] for r in con.execute("PRAGMA table_info(player_season_full)")}
+        cols = [c for c in dict.fromkeys(SHOOTER_COLS + SHOOTING) if c in have]
+        df = db.read_sql(con, f"SELECT {', '.join(cols)} FROM player_season_full "
+                              "WHERE min >= ? AND fga >= ? AND mid_share IS NOT NULL",
+                         (min_minutes, min_fga))
+    finally:
+        con.close()
+    for c in SHOOTING:
+        if c not in df:
+            df[c] = np.nan
+    return df.reset_index(drop=True)
+
+
+def _shooter_rank(df, z, target, use, n, exclude_pid=None):
+    """Rank rows by distance to `target` (z-scores) over the feature indexes in `use`.
+    Distances are rescaled to the full feature count so similarity reads the same with
+    fewer inputs."""
+    d = np.sqrt(((z[:, use] - target[use]) ** 2).sum(1) * len(SHOOTING) / len(use))
+    out = df.assign(distance=d)
+    if exclude_pid is not None:
+        out = out[out.player_id != exclude_pid]
+    out = out.sort_values("distance").drop_duplicates("player_id").head(n)
+    out["similarity"] = (100 * np.exp(-out["distance"] / 4)).round(0)
+    keep = ["player_id", "player_name", "season", "team_abbreviation", "age", "fg3a", "fta",
+            "pts_pg", "ts_pct"] + SHOOTING + ["similarity"]
+    return out[keep].round(3).to_dict("records")
+
+
+def shooter_similar(player_id: int, season: str, n: int = 10):
+    """Most similar shooter-seasons to one NBA player-season, one row per other player."""
+    df = shooter_frame()
+    hit = df.index[(df.player_id == player_id) & (df.season == season)]
+    if not len(hit):
+        return {"target": None, "rows": []}
+    z = _zscore_within_season(df, SHOOTING).fillna(0).to_numpy()
+    t = z[hit[0]]
+    use = list(range(len(SHOOTING)))
+    target = df.loc[hit[0], ["player_id", "player_name", "season"] + SHOOTING].to_dict()
+    return {"target": target, "rows": _shooter_rank(df, z, t, use, n, exclude_pid=player_id)}
+
+
+def shooter_match(profile: dict, n: int = 10, ref_season: str | None = None):
+    """Most similar shooter-seasons to a typed-in profile. The input is placed against the
+    reference season's league (latest by default), and each NBA season against its own, so a
+    3PA rate of .40 means "modern volume shooter", not "2000s outlier"."""
+    df = shooter_frame()
+    ref_season = ref_season or df["season"].max()
+    ref = df[df.season == ref_season][SHOOTING]
+    use = [i for i, c in enumerate(SHOOTING) if profile.get(c) is not None]
+    if not use:
+        return {"target": None, "rows": [], "ref_season": ref_season}
+    t = np.zeros(len(SHOOTING))
+    for i in use:
+        c = SHOOTING[i]
+        sd = ref[c].std()
+        t[i] = 0 if not sd else (profile[c] - ref[c].mean()) / sd
+    z = _zscore_within_season(df, SHOOTING).fillna(0).to_numpy()
+    return {"target": {c: profile.get(c) for c in SHOOTING}, "ref_season": ref_season,
+            "rows": _shooter_rank(df, z, t, use, n)}
+
+
+def shooter_league(season: str | None = None):
+    """League average and 10th/90th percentile of each shooting feature (for input hints)."""
+    df = shooter_frame()
+    season = season or df["season"].max()
+    s = df[df.season == season][SHOOTING]
+    return {"season": season, **{k: s.quantile(p).round(3).to_dict()
+                                 for k, p in (("p10", .1), ("median", .5), ("p90", .9))}}
 
 
 # ------------------------------------------------------------------ percentiles / compare

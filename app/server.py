@@ -419,6 +419,30 @@ def a_compare():
     return ok(analysis.compare(pairs))
 
 
+@app.get("/api/analysis/shooters")
+def a_shooters():
+    """Shooter twin: most similar NBA shooter-seasons to a player-season (?id=&season=) or to
+    a typed-in profile (?ft_pct=.82&fg3_pct=.36&..., all rates as fractions 0-1)."""
+    n = min(max(int(request.args.get("n", 10)), 1), 25)
+    league = cached("shooter_league", analysis.shooter_league)
+    pid = request.args.get("id")
+    if pid:
+        season = arg_season()
+        res = cached(f"shooters:{int(pid)}:{season}:{n}",
+                     lambda: analysis.shooter_similar(int(pid), season, n))
+        return ok({"mode": "player", "features": analysis.SHOOTING, "league": league, **res})
+    profile = {}
+    for c in analysis.SHOOTING_INPUT:
+        v = request.args.get(c)
+        if v not in (None, ""):
+            x = float(v)
+            if not 0 <= x <= 1:
+                raise ValueError(f"{c} must be a fraction between 0 and 1")
+            profile[c] = x
+    return ok({"mode": "custom", "features": analysis.SHOOTING, "inputs": analysis.SHOOTING_INPUT,
+               "league": league, **analysis.shooter_match(profile, n)})
+
+
 @app.get("/api/analysis/aging")
 def a_aging():
     stat = safe_col(request.args.get("stat", "bpm"), PLAYER_STATS)

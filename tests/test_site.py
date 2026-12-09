@@ -62,6 +62,18 @@ class ApiTests(unittest.TestCase):
             with self.subTest(url=url):
                 self.get(url)
 
+    def test_shooter_twin(self):
+        p = self.get(f"/api/players?season={self.season}&min_gp=50")["rows"][0]
+        d = self.get(f"/api/analysis/shooters?id={p['player_id']}&season={self.season}")
+        if d["target"] is not None:  # the top player may take too few shots to qualify
+            self.assertTrue(d["rows"])
+            self.assertNotIn(p["player_id"], [r["player_id"] for r in d["rows"]])
+        c = self.get("/api/analysis/shooters?ft_pct=0.8&fg3_pct=0.36&n=5")
+        self.assertEqual(len(c["rows"]), 5)
+        self.assertTrue(all(0 <= r["similarity"] <= 100 for r in c["rows"]))
+        self.assertEqual(self.get("/api/analysis/shooters")["rows"], [])
+        self.get("/api/analysis/shooters?ft_pct=82", status=400)
+
     def test_predictions(self):
         m = self.get("/api/predict/meta")
         if not m["available"]:

@@ -701,6 +701,7 @@ const ANALYSES = {
   lineups: ["Lineups", "Every five-man unit with 100+ minutes: best and worst net ratings.", "Teams and games"],
   situational: ["Rest and home court", "Back-to-backs, rest advantage, and how home court has shrunk.", "Teams and games"],
   compare: ["Compare players", "Side by side stats and percentile profiles for up to four player-seasons."],
+  jumpshot: ["Jumpshot", "Shooter twin: the NBA shooters whose touch and shot diet match a player, or your own numbers."],
   explorer: ["Stat explorer", "Plot any stat against any other for players or teams."],
   archetypes: ["Archetypes", "K-means clustering of playing style into player types."],
   projections: ["Projections", "Marcel-style forecasts for next season."],
@@ -720,7 +721,7 @@ async function vAnalysis(sub, params) {
     return;
   }
   const nav = `<div class="toolbar">${Object.entries(ANALYSES).map(([k, [t]]) => `<a href="#/analysis/${k}"><button class="${k === sub ? "primary" : ""}">${t}</button></a>`).join("")}</div>`;
-  const fn = { compare: aCompare, explorer: aExplorer, archetypes: aArchetypes, projections: aProjections, aging: aAging, wins: aWins, draft: aDraft, origins: aOrigins,
+  const fn = { compare: aCompare, jumpshot: aJumpshot, explorer: aExplorer, archetypes: aArchetypes, projections: aProjections, aging: aAging, wins: aWins, draft: aDraft, origins: aOrigins,
     impact: aImpact, shooting: aShooting, reliability: aReliability, power: aPower, predict: aPredict, builder: aBuilder, lineups: aLineups, situational: aSituational }[sub];
   if (fn) await fn(nav, params);
 }
@@ -754,6 +755,62 @@ async function aCompare(nav, params) {
     <tbody>${keys.map(k => { const m = pstat(k); const vals = d.players.map(p => p[k]);
       const best = m.better === null ? null : vals.reduce((b, v) => v === null ? b : b === null ? v : (m.better === false ? Math.min(b, v) : Math.max(b, v)), null);
       return `<tr><td class="l">${esc(m.label)}</td>${vals.map(v => `<td style="${v === best && d.players.length > 1 ? "font-weight:700" : ""}">${fmt(v, m.fmt)}</td>`).join("")}</tr>`; }).join("")}</tbody></table></div>`;
+}
+
+// Shooter twin: similar shooter-seasons by FT%, 3P%, mid-range FG%, shot zones and shot-making.
+// (The video form lab is planned as a second part of this page.)
+async function aJumpshot(nav, params) {
+  const mode = params.get("mode") === "custom" ? "custom" : "player";
+  const FEATS = ["ft_pct", "fg3_pct", "fg3a_rate", "ra_share", "mid_share", "c3_share", "atb3_share", "mid_fg_pct", "shot_making"];
+  const INPUTS = FEATS.filter(k => k !== "shot_making");
+  const pid = params.get("id"), season = params.get("season") || S.season;
+  setView(`${nav}<h1>Jumpshot: shooter twin</h1><p class="sub">Finds the NBA shooter-seasons (1996-97 on, 500+ minutes, 200+ shots) closest to a shooting profile: touch (FT%, 3P%, mid-range FG%), shot diet (where shots come from, 3PA rate) and shot-making vs expected. Each season is compared with its own league, so eras line up. FT% is the best public stand-in for pure shooting mechanics.</p>
+    <div class="toolbar"><div class="pills" id="jm"></div></div><div id="jin"></div><div id="jout"></div>
+    <div class="card" style="margin-top:16px"><h3>Coming next: form lab</h3><p class="muted" style="margin:0">Upload a side-view clip of your shot and the page will measure knee bend, elbow angle, release angle and height, and shot-to-shot consistency, using pose estimation that runs in your browser (the video never leaves your device).</p></div>`);
+  const MODES = { player: "NBA player", custom: "My numbers" };
+  pills(document.getElementById("jm"), Object.values(MODES), MODES[mode], l => location.hash = `#/analysis/jumpshot?mode=${l === MODES.custom ? "custom" : "player"}`);
+  const inp = document.getElementById("jin"), out = document.getElementById("jout");
+  let d;
+  if (mode === "player") {
+    inp.innerHTML = `<div class="toolbar"><div class="search"><input type="text" id="jq" placeholder="Pick an NBA shooter…" autocomplete="off"><div class="results" id="jres"></div></div>
+      <label>Season <select id="js">${S.meta.seasons.filter(x => x >= "1996-97").map(x => `<option ${x === season ? "selected" : ""}>${x}</option>`).join("")}</select></label></div>`;
+    wireSearch(document.getElementById("jq"), document.getElementById("jres"), p =>
+      location.hash = `#/analysis/jumpshot?${qs({ id: p.player_id, season: document.getElementById("js").value })}`);
+    document.getElementById("js").onchange = e => pid && (location.hash = `#/analysis/jumpshot?${qs({ id: pid, season: e.target.value })}`);
+    if (!pid) { out.innerHTML = `<div class="empty">Search for a player to find his shooter twins.</div>`; return; }
+    d = await api(`analysis/shooters?${qs({ id: pid, season })}`);
+    if (!d.target) { out.innerHTML = `<div class="empty">No qualified shooting season for that player in ${esc(season)} (needs 500+ minutes and 200+ shots).</div>`; return; }
+  } else {
+    const val = k => params.get(k);
+    inp.innerHTML = `<div class="card"><p class="muted" style="margin-top:0">Enter any of these as percentages (leave blank to skip). Your numbers are placed against the latest NBA season, so this is for fun with rec-league stats: a 40% three-point shooter at the Y is not a 40% NBA shooter.</p>
+      <div class="toolbar" id="jf"></div><button class="primary" id="jgo">Find my twins</button></div><div style="height:16px"></div>`;
+    const hint = await api("analysis/shooters?n=1");
+    document.getElementById("jf").innerHTML = INPUTS.map(k => `<label title="NBA 10th to 90th percentile: ${fmt(hint.league.p10[k], "p")} to ${fmt(hint.league.p90[k], "p")}">${esc(pstat(k).label)}
+      <input type="number" step="0.1" min="0" max="100" style="width:5.5em" data-k="${k}" placeholder="${fmt(hint.league.median[k], "p")}" value="${val(k) !== null ? (+val(k) * 100).toFixed(1) : ""}"></label>`).join("");
+    document.getElementById("jgo").onclick = () => {
+      const o = { mode: "custom" };
+      document.querySelectorAll("#jf input").forEach(i => { if (i.value !== "") o[i.dataset.k] = Math.min(Math.max(+i.value, 0), 100) / 100; });
+      location.hash = `#/analysis/jumpshot?${qs(o)}`;
+    };
+    if (!INPUTS.some(k => val(k) !== null)) { out.innerHTML = `<div class="empty">Fill in at least one number. FT% and 3P% matter most.</div>`; return; }
+    d = await api(`analysis/shooters?${qs(Object.fromEntries(INPUTS.filter(k => val(k) !== null).map(k => [k, val(k)])))}`);
+  }
+  const used = FEATS.filter(k => d.target[k] !== null && d.target[k] !== undefined);
+  const top = d.rows[0];
+  const name = d.mode === "player" ? `${d.target.player_name} ${d.target.season}` : "You";
+  out.innerHTML = `<div class="grid g2"><div class="card"><h3>${esc(name)} vs closest twin${top ? `: ${esc(top.player_name)} ${top.season}` : ""}</h3>
+      <div class="chart-box tall"><canvas id="c-js"></canvas></div><p class="note">Grey bars: NBA median, ${esc(d.league.season)}.</p></div>
+    <div class="card flush" id="jt"></div></div>`;
+  if (top) chart("c-js", { type: "bar", data: { labels: used.map(k => pstat(k).label), datasets: [
+    { label: name, data: used.map(k => d.target[k] * 100), backgroundColor: series(0), borderRadius: 3 },
+    { label: `${top.player_name} ${top.season}`, data: used.map(k => top[k] * 100), backgroundColor: series(1), borderRadius: 3 },
+    { label: "NBA median", data: used.map(k => d.league.median[k] * 100), backgroundColor: css("--axis"), borderRadius: 3 }] },
+    options: baseOptions({ indexAxis: "y", scales: { y: { ...baseOptions().scales.y, ticks: { color: css("--ink-2") } } } }) });
+  table(document.getElementById("jt"), d.rows, [
+    { key: "player_name", label: "Player", cls: "l", render: r => playerLink(r.player_id, r.player_name, r.season) },
+    { key: "season", label: "Season", cls: "l" }, { key: "team_abbreviation", label: "Team", cls: "l" },
+    { key: "similarity", label: "Match", fmt: "i", title: "Similarity score, 100 = identical profile" },
+    ...FEATS.map(k => statCol(k))], { sort: "similarity" });
 }
 
 async function aExplorer(nav, params) {
