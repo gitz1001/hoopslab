@@ -22,8 +22,12 @@ app = Flask(__name__, static_folder=None)
 app.json.sort_keys = False
 
 API_CACHE_SECONDS = int(os.environ.get("NBA_API_CACHE_SECONDS", "600"))
-CSP = ("default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; "
-       "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'")
+# The form lab loads MediaPipe (JS + WebAssembly) from jsDelivr and its pose model from Google's
+# model bucket, and plays the user's own video from a local blob: URL (never uploaded).
+CSP = ("default-src 'self'; script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval'; "
+       "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; "
+       "worker-src 'self' blob:; "
+       "connect-src 'self' https://cdn.jsdelivr.net https://storage.googleapis.com")
 
 
 @app.after_request

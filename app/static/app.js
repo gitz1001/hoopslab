@@ -701,7 +701,7 @@ const ANALYSES = {
   lineups: ["Lineups", "Every five-man unit with 100+ minutes: best and worst net ratings.", "Teams and games"],
   situational: ["Rest and home court", "Back-to-backs, rest advantage, and how home court has shrunk.", "Teams and games"],
   compare: ["Compare players", "Side by side stats and percentile profiles for up to four player-seasons."],
-  jumpshot: ["Jumpshot", "Shooter twin: the NBA shooters whose touch and shot diet match a player, or your own numbers."],
+  jumpshot: ["Jumpshot", "Shooter twin from NBA shooting data, plus a form lab that measures your shot from a video, in your browser."],
   explorer: ["Stat explorer", "Plot any stat against any other for players or teams."],
   archetypes: ["Archetypes", "K-means clustering of playing style into player types."],
   projections: ["Projections", "Marcel-style forecasts for next season."],
@@ -760,15 +760,18 @@ async function aCompare(nav, params) {
 // Shooter twin: similar shooter-seasons by FT%, 3P%, mid-range FG%, shot zones and shot-making.
 // (The video form lab is planned as a second part of this page.)
 async function aJumpshot(nav, params) {
-  const mode = params.get("mode") === "custom" ? "custom" : "player";
+  const mode = ["custom", "form"].includes(params.get("mode")) ? params.get("mode") : "player";
   const FEATS = ["ft_pct", "fg3_pct", "fg3a_rate", "ra_share", "mid_share", "c3_share", "atb3_share", "mid_fg_pct", "shot_making"];
   const INPUTS = FEATS.filter(k => k !== "shot_making");
   const pid = params.get("id"), season = params.get("season") || S.season;
+  const MODES = { player: "NBA player", custom: "My numbers", form: "Form lab (video)" };
+  const pick = () => pills(document.getElementById("jm"), Object.values(MODES), MODES[mode],
+    l => location.hash = `#/analysis/jumpshot?mode=${Object.keys(MODES).find(k => MODES[k] === l)}`);
+  if (mode === "form") { setView(`${nav}<h1>Jumpshot: form lab</h1><div class="toolbar"><div class="pills" id="jm"></div></div><div id="fl"></div>`); pick(); return formLab(document.getElementById("fl")); }
   setView(`${nav}<h1>Jumpshot: shooter twin</h1><p class="sub">Finds the NBA shooter-seasons (1996-97 on, 500+ minutes, 200+ shots) closest to a shooting profile: touch (FT%, 3P%, mid-range FG%), shot diet (where shots come from, 3PA rate) and shot-making vs expected. Each season is compared with its own league, so eras line up. FT% is the best public stand-in for pure shooting mechanics.</p>
     <div class="toolbar"><div class="pills" id="jm"></div></div><div id="jin"></div><div id="jout"></div>
-    <div class="card" style="margin-top:16px"><h3>Coming next: form lab</h3><p class="muted" style="margin:0">Upload a side-view clip of your shot and the page will measure knee bend, elbow angle, release angle and height, and shot-to-shot consistency, using pose estimation that runs in your browser (the video never leaves your device).</p></div>`);
-  const MODES = { player: "NBA player", custom: "My numbers" };
-  pills(document.getElementById("jm"), Object.values(MODES), MODES[mode], l => location.hash = `#/analysis/jumpshot?mode=${l === MODES.custom ? "custom" : "player"}`);
+    <div class="card" style="margin-top:16px"><h3>Try the form lab</h3><p class="muted" style="margin:0">Have a clip of your own shot? The <a href="#/analysis/jumpshot?mode=form">form lab</a> measures knee bend, elbow angle, release and shot-to-shot consistency with pose estimation that runs in your browser.</p></div>`);
+  pick();
   const inp = document.getElementById("jin"), out = document.getElementById("jout");
   let d;
   if (mode === "player") {
@@ -811,6 +814,115 @@ async function aJumpshot(nav, params) {
     { key: "season", label: "Season", cls: "l" }, { key: "team_abbreviation", label: "Team", cls: "l" },
     { key: "similarity", label: "Match", fmt: "i", title: "Similarity score, 100 = identical profile" },
     ...FEATS.map(k => statCol(k))], { sort: "similarity" });
+}
+
+// ---------------- form lab: pose estimation in the browser (MediaPipe), maths in formlab.js
+const MP_VER = "1.3.0";
+const MP_BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VER}`;
+const MP_MODEL = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
+const FORM_BASELINE = "hoopslab.formBaseline";
+const BONES = [[11, 13], [13, 15], [12, 14], [14, 16], [11, 12], [11, 23], [12, 24], [23, 24], [23, 25], [25, 27], [24, 26], [26, 28], [0, 11], [0, 12]];
+
+async function loadPose() {
+  if (S.pose) return S.pose;
+  const v = await import(`${MP_BASE}/vision_bundle.mjs`);
+  const files = await v.FilesetResolver.forVisionTasks(`${MP_BASE}/wasm`);
+  const make = delegate => v.PoseLandmarker.createFromOptions(files, { baseOptions: { modelAssetPath: MP_MODEL, delegate }, runningMode: "VIDEO", numPoses: 1 });
+  S.pose = await make("GPU").catch(() => make("CPU"));
+  S.poseTs = 0;
+  return S.pose;
+}
+
+async function formLab(box) {
+  const fmtM = (k, v) => v === null || v === undefined ? "–" : FormLab.METRICS[k].unit === "°" ? Math.round(v) + "°" : FormLab.METRICS[k].unit === "s" ? v.toFixed(2) + " s" : v.toFixed(2) + "×";
+  box.innerHTML = `<p class="sub">Upload a short clip of yourself shooting and get your mechanics measured: knee bend, elbow at the set point and release, release angle and height, rhythm, and how consistent each one is from shot to shot. Pose estimation (Google MediaPipe) runs <b>in your browser</b>: the video is never uploaded.</p>
+    <div class="grid g2"><div class="card"><h3>Film it like this</h3><ul class="muted" style="margin:0;padding-left:18px;line-height:1.7">
+      <li><b>Side view</b>, camera square to your shooting side, at about hip height.</li>
+      <li>Your <b>whole body</b> in frame for the whole shot, feet to fingertips.</li>
+      <li>3 to 10 shots in one clip, 30 seconds max. 60 fps if your phone can.</li>
+      <li>Good light and a plain background help the pose model.</li></ul></div>
+    <div class="card"><h3>Your clip</h3><div class="toolbar"><input type="file" id="fv" accept="video/*">
+      <label>Shooting hand <select id="fh"><option value="auto">Auto</option><option value="right">Right</option><option value="left">Left</option></select></label>
+      <button class="primary" id="fgo" disabled>Analyze</button></div><div class="note" id="fst">Pick a video to start.</div></div></div>
+    <div id="fres"></div>`;
+  const file = box.querySelector("#fv"), go = box.querySelector("#fgo"), st = box.querySelector("#fst"), res = box.querySelector("#fres");
+  let url = null;
+  file.onchange = () => { go.disabled = !file.files.length; st.textContent = file.files.length ? "Ready. Press Analyze." : "Pick a video to start."; };
+  go.onclick = async () => {
+    go.disabled = true; res.innerHTML = "";
+    const navId = S.navId;
+    try {
+      st.textContent = "Loading the pose model (about 6 MB, once)…";
+      const pose = await loadPose();
+      if (url) URL.revokeObjectURL(url);
+      url = URL.createObjectURL(file.files[0]);
+      const video = document.createElement("video");
+      Object.assign(video, { src: url, muted: true, playsInline: true, preload: "auto" });
+      await new Promise((ok, bad) => { video.onloadeddata = ok; video.onerror = () => bad(new Error("this browser cannot read that video file")); });
+      const dur = Math.min(video.duration, 30), W = video.videoWidth, H = video.videoHeight, step = 1 / 30;
+      const frames = [];
+      for (let t = 0; t < dur; t += step) {
+        if (navId !== S.navId) return;
+        await new Promise(ok => { video.onseeked = ok; video.currentTime = t; });
+        S.poseTs += 34;
+        const r = pose.detectForVideo(video, S.poseTs);
+        const lm = r.landmarks?.[0];
+        frames.push({ t, lm: lm ? lm.map(p => ({ x: p.x * W, y: p.y * H, visibility: p.visibility })) : null });
+        if (frames.length % 15 === 0) st.textContent = `Tracking your body… ${Math.round(100 * t / dur)}%`;
+      }
+      const seen = frames.filter(f => f.lm).length;
+      if (seen < frames.length * 0.5) throw new Error(`a body was found in only ${seen} of ${frames.length} frames. Check that your whole body is in frame`);
+      const a = FormLab.analyze(frames, { side: box.querySelector("#fh").value });
+      st.textContent = `Done: ${frames.length} frames, ${a.shots.length} shot${a.shots.length === 1 ? "" : "s"} found, ${a.side}-handed.`;
+      formResults(res, a, frames, video, W, H, fmtM);
+    } catch (e) {
+      st.textContent = `Could not analyze the clip: ${e.message}.`;
+    } finally { go.disabled = false; }
+  };
+}
+
+function formResults(res, a, frames, video, W, H, fmtM) {
+  const M = FormLab.METRICS, keys = Object.keys(M);
+  if (!a.shots.length) { res.innerHTML = `<div class="empty">No shots found. The wrist has to go above the head; make sure the release is in frame and try the shooting-hand setting.</div>`; return; }
+  let base = null; try { base = JSON.parse(localStorage.getItem(FORM_BASELINE)); } catch { base = null; }
+  const diff = base ? FormLab.compareBaseline(a.summary, base.summary) : {};
+  const sign = (k, v) => (v > 0 ? "+" : v < 0 ? "−" : "±") + fmtM(k, Math.abs(v));
+  res.innerHTML = `<h2 class="section">Your averages</h2>
+    <div class="tiles">${keys.map(k => { const s = a.summary[k]; return `<div class="tile" title="${esc(M[k].tip)}"><div class="k">${esc(M[k].label)}</div>
+      <div class="v">${s ? fmtM(k, s.mean) : "–"}</div><div class="d">${s && s.n > 1 ? `± ${fmtM(k, s.sd)} shot to shot` : `${s ? s.n : 0} shot`}${base && diff[k] !== null ? ` · ${sign(k, diff[k])} vs baseline` : ""}</div></div>`; }).join("")}</div>
+    <p class="note">Hover a tile for what it measures. Single-camera pose estimates are good to a few degrees, so look at trends and consistency more than at any one number. ${base ? `Baseline saved ${esc(new Date(base.saved).toLocaleDateString())}.` : ""}
+      <button id="fbase" style="margin-left:6px">Save this session as my baseline</button></p>
+    <div class="grid g2" style="margin-top:16px"><div class="card"><h3>Release frame <span id="fshot" class="muted"></span></h3><div class="toolbar" id="fpick"></div>
+      <canvas id="fcv" style="width:100%;border-radius:8px;background:#000"></canvas></div>
+    <div class="card"><h3>Elbow and knee angle through the clip</h3><div class="chart-box tall"><canvas id="c-fl"></canvas></div><p class="note">Dots mark each detected release.</p></div></div>
+    <div class="card flush" style="margin-top:16px" id="ftab"></div>`;
+  res.querySelector("#fbase").onclick = e => { localStorage.setItem(FORM_BASELINE, JSON.stringify({ saved: Date.now(), summary: a.summary })); e.target.textContent = "Saved"; e.target.disabled = true; };
+  const cv = res.querySelector("#fcv"), ctx = cv.getContext("2d");
+  cv.width = W; cv.height = H;
+  const draw = async i => {
+    const s = a.shots[i], f = frames[s.releaseIndex];
+    res.querySelectorAll("#fpick button").forEach((b, j) => b.classList.toggle("primary", j === i));
+    res.querySelector("#fshot").textContent = `shot ${i + 1} at ${s.t.toFixed(1)} s`;
+    await new Promise(ok => { video.onseeked = ok; video.currentTime = f.t; });
+    ctx.drawImage(video, 0, 0, W, H);
+    if (!f.lm) return;
+    const lw = Math.max(2, W / 250);
+    ctx.lineWidth = lw; ctx.strokeStyle = "#39d353";
+    for (const [p, q] of BONES) { ctx.beginPath(); ctx.moveTo(f.lm[p].x, f.lm[p].y); ctx.lineTo(f.lm[q].x, f.lm[q].y); ctx.stroke(); }
+    ctx.fillStyle = "#7c5cff";
+    for (const j of [0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28]) { ctx.beginPath(); ctx.arc(f.lm[j].x, f.lm[j].y, lw * 1.6, 0, 7); ctx.fill(); }
+  };
+  res.querySelector("#fpick").innerHTML = a.shots.map((_, i) => `<button data-i="${i}">Shot ${i + 1}</button>`).join("");
+  res.querySelectorAll("#fpick button").forEach(b => b.onclick = () => draw(+b.dataset.i));
+  draw(0);
+  const rel = new Set(a.shots.map(s => s.releaseIndex));
+  chart("c-fl", { type: "line", data: { labels: a.rows.map(r => r.t.toFixed(1)), datasets: [
+    lineDs("Elbow angle", a.rows.map(r => r.elbow ?? null), 0, { pointRadius: a.rows.map((_, i) => rel.has(i) ? 5 : 0) }),
+    lineDs("Knee angle", a.rows.map(r => r.knee ?? null), 1)] },
+    options: baseOptions({ scales: { x: { ...baseOptions().scales.x, ticks: { color: css("--ink-2"), maxTicksLimit: 10 } }, y: { ...baseOptions().scales.y, min: 0, max: 180 } } }) });
+  table(res.querySelector("#ftab"), a.shots.map((s, i) => ({ ...s, n: i + 1 })), [
+    { key: "n", label: "Shot", cls: "l", fmt: "i" }, { key: "t", label: "Time (s)", fmt: "1" },
+    ...keys.map(k => ({ key: k, label: M[k].label, title: M[k].tip, render: r => fmtM(k, r[k]) }))]);
 }
 
 async function aExplorer(nav, params) {
